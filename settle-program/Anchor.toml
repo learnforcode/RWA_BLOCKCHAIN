@@ -1,0 +1,19 @@
+skip_local_validator = true
+
+[toolchain]
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+settle_program = "6CSYwzbDszYjLcz71SpWVwnkozcjZfU2WRjKTb4hKcXX"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo +stable test --manifest-path settle-tests/Cargo.toml"
+
+[hooks]

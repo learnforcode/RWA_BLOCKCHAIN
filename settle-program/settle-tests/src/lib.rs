@@ -12,6 +12,7 @@ mod tests {
     use solana_transaction::Transaction;
     use spl_token_interface::{self, state::Account as TokenAccountState};
 
+    // 编译期嵌入 SBF 产物。先在 settle-program 目录执行 anchor build，这个文件才存在。
     const PROGRAM_SO: &[u8] = include_bytes!("../../target/deploy/settle_program.so");
     const PROGRAM_ID: Address = address!("6CSYwzbDszYjLcz71SpWVwnkozcjZfU2WRjKTb4hKcXX");
     const SUPPLY: u64 = 1_000_000;
@@ -44,6 +45,8 @@ mod tests {
         token_program: Address,
     }
 
+    // spl_token_interface 只接受经典 Token 程序号。Token-2022 的指令字节相同，
+    // 所以先按经典程序构造，再把 program_id 改成实际使用的代币程序。
     fn retarget(mut ix: Instruction, program: Address) -> Instruction {
         ix.program_id = program;
         ix
@@ -201,6 +204,7 @@ mod tests {
                 AccountMeta::new_readonly(env.token_program, false),
                 AccountMeta::new_readonly(system_program::ID, false),
             ],
+            // 与链上空鉴别符对应：data 只有 Borsh(SettleArgs)，前面不加 8 字节 sighash。
             data: borsh::to_vec(&SettleArgs {
                 settlement_id,
                 amount_raw,
@@ -246,6 +250,7 @@ mod tests {
     }
 
     #[test]
+    // 首次结算：源账户减少、目标账户增加，PDA 的 128 字节和日志都与参数一致。
     fn spl_settle_moves_tokens_and_writes_pda() {
         let mut env = boot(spl_token_interface::ID);
         let settlement_id = *b"settlement-id-01";
@@ -285,6 +290,7 @@ mod tests {
     }
 
     #[test]
+    // 同一 settlement_id 再结算应失败，余额停在第一次的结果。
     fn second_settle_does_not_move_tokens_again() {
         let mut env = boot(spl_token_interface::ID);
         let settlement_id = *b"settlement-id-02";
@@ -298,6 +304,7 @@ mod tests {
         let first = send(&mut env.svm, ix.clone(), &env.authority, &[&env.authority]);
         assert!(first.is_ok(), "{}", logs(&first));
 
+        // 两笔交易内容相同。不换 blockhash 会被当成重复交易，程序不会执行。
         env.svm.expire_blockhash();
         let second = send(&mut env.svm, ix, &env.authority, &[&env.authority]);
         assert_err(&second, "AlreadySettled");
@@ -306,6 +313,7 @@ mod tests {
     }
 
     #[test]
+    // mint 不符、PDA 种子不符、金额为 0、源和目标是同一账户：都失败，且不写 PDA。
     fn rejects_bad_inputs() {
         let mut env = boot(spl_token_interface::ID);
         let other_mint = Keypair::new();
@@ -390,6 +398,7 @@ mod tests {
     }
 
     #[test]
+    // Token-2022 走同一条指令，账户布局与 SPL Token 相同。
     fn token2022_settle_moves_tokens_and_writes_pda() {
         let mut env = boot(TOKEN_2022);
         let settlement_id = *b"settlement-id-22";
@@ -416,6 +425,7 @@ mod tests {
     }
 
     #[test]
+    // 余额不足，以及付款人付不起 PDA 租金：没有 PDA，代币余额保持原样。
     fn failure_before_pda_create_rolls_back() {
         let mut env = boot(spl_token_interface::ID);
         let too_much = *b"settlement-id-rb";

@@ -1,14 +1,15 @@
 use anchor_lang::prelude::*;
 
-/// Raw settlement account. No Anchor discriminator: workers read these bytes directly.
+/// 结算账户的原始布局，一共 128 字节，没有 Anchor 的 8 字节账户鉴别符。
+/// 索引服务直接按下面的偏移读取，不能改顺序。
 ///
 /// ```text
-/// settlement_id: 16 bytes
-/// mint:          32 bytes
-/// source:        32 bytes
-/// destination:   32 bytes
-/// amount_raw:     8 bytes little-endian
-/// slot:           8 bytes little-endian
+/// settlement_id: 16 字节
+/// mint:          32 字节
+/// source:        32 字节
+/// destination:   32 字节
+/// amount_raw:     8 字节，小端
+/// slot:           8 字节，小端。这是本笔交易的 slot，不是 worker 的 finalized_slot
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settlement {
@@ -53,6 +54,7 @@ impl Settlement {
     }
 }
 
+/// 把 16 字节结算号打成小写 UUID（8-4-4-4-12），成功和失败日志都用这个格式。
 pub fn format_settlement_id(id: &[u8; 16]) -> String {
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",

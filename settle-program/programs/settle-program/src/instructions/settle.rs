@@ -7,33 +7,40 @@ use crate::{
     state::{self, Settlement},
 };
 
-/// Instruction payload after Anchor's empty discriminator. Borsh layout is
-/// `settlement_id` then `amount_raw`.
+/// 指令参数。字段顺序就是线上的 Borsh 布局：先 16 字节结算号，再小端 u64 金额。
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
 pub struct SettleArgs {
     pub settlement_id: [u8; 16],
     pub amount_raw: u64,
 }
 
+/// 账户顺序固定，和文档一致，链下不能调换：
+/// 0 付租金的付款人，1 代币权限，2 源账户，3 目标账户，
+/// 4 mint，5 结算 PDA，6 代币程序，7 系统程序。
 #[derive(Accounts)]
 pub struct Settle<'info> {
+    /// 支付新建 PDA 的租金。可以和 authority 是同一个签名者。
     #[account(mut)]
     pub payer: Signer<'info>,
+    /// 源代币账户的 owner 或 delegate，必须签名。
     pub authority: Signer<'info>,
-    /// Not marked `mut`: Anchor rejects two `mut` accounts that share a pubkey
-    /// before this instruction can return `SameAccount`. The transaction still
-    /// marks both writable, which is what the token program checks.
+    /// 不标 `mut`：两个都标 `mut` 时，Anchor 会在进入业务逻辑前
+    /// 拒绝同一地址，到不了后面的 `SameAccount`。
+    /// 交易本身仍把它们标成可写，代币程序认的是这个标志。
     pub source: InterfaceAccount<'info, TokenAccount>,
     pub destination: InterfaceAccount<'info, TokenAccount>,
     pub mint: InterfaceAccount<'info, Mint>,
-    /// CHECK: Created in this instruction, after the token transfer.
-    /// Seeds are ["settlement", settlement_id]. The account must not already exist.
+    /// CHECK: 不使用 Anchor 的 `init`。`init` 会在转账之前建账户，还会写入账户鉴别符。
+    /// 这里要先转账、再建账户，失败时整笔交易回滚。种子是 ["settlement", settlement_id]，
+    /// 账户必须还不存在。
     #[account(mut)]
     pub settlement: UncheckedAccount<'info>,
+    /// SPL Token 或 Token-2022，而且必须是该 mint 的 owner。
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
 }
 
+/// 先校验，再转账，最后建 PDA。任一步返回错误，前面的转账也会被回滚。
 pub fn handler(ctx: Context<Settle>, args: SettleArgs) -> Result<()> {
     let mint = ctx.accounts.mint.key();
     let settlement_id = args.settlement_id;
@@ -63,8 +70,8 @@ pub fn handler(ctx: Context<Settle>, args: SettleArgs) -> Result<()> {
     if amount_raw == 0 {
         return reject(&settlement_id, &mint, amount_raw, ErrorCode::ZeroAmount);
     }
-    // A failed CPI aborts this program without returning, so balance failures
-    // have to be reported before the token program is invoked.
+    // 失败的跨程序调用不会回到这里，后面的 msg! 不会执行。
+    // 余额不够或目标账户会溢出时，要在调用代币程序之前打出 TransferFailed。
     if ctx.accounts.source.amount < amount_raw
         || ctx
             .accounts
@@ -106,7 +113,8 @@ pub fn handler(ctx: Context<Settle>, args: SettleArgs) -> Result<()> {
     }
 
     let rent = Rent::get()?.minimum_balance(Settlement::LEN);
-    // Same as the transfer: a failed system CPI does not return here.
+    // 系统程序建账户失败同样不会返回。租金不够或 PDA 上已有 lamports 时提前失败，
+    // 已发生的转账随本指令回滚。
     if ctx.accounts.payer.lamports() < rent || ctx.accounts.settlement.lamports() != 0 {
         msg!(
             "settlement:{} mint:{} amount:{} result:err CreateAccountFailed",

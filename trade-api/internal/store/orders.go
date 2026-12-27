@@ -126,3 +126,89 @@ func (s *Store) CancelOrder(ctx context.Context, id uuid.UUID, version int64) (m
 	}
 	return o, true, nil
 }
+
+func (s *Store) ListOrdersByAccount(ctx context.Context, accountID uuid.UUID) ([]model.Order, error) {
+	defer s.observe("list_orders", time.Now())
+	qctx, cancel := s.query(ctx)
+	defer cancel()
+	rows, err := s.pool.Query(qctx, `SELECT `+orderSelect+` FROM orders WHERE account_id = $1 ORDER BY created_at DESC, id DESC`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Order{}
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListOpenOrders(ctx context.Context, assetID uuid.UUID) ([]model.OpenOrder, error) {
+	defer s.observe("list_open_orders", time.Now())
+	qctx, cancel := s.query(ctx)
+	defer cancel()
+	query := `
+		SELECT id, account_id, asset_id, side, quantity, filled_quantity, price, status, version, created_at, updated_at
+		FROM orders
+		WHERE status IN ('ACCEPTED', 'WORKING', 'PARTIALLY_FILLED')
+		  AND filled_quantity < quantity`
+	args := []any{}
+	if assetID != uuid.Nil {
+		query += ` AND asset_id = $1`
+		args = append(args, assetID)
+	}
+	query += ` ORDER BY created_at, id`
+	rows, err := s.pool.Query(qctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.OpenOrder{}
+	for rows.Next() {
+		var o model.OpenOrder
+		var qty, filled, price pgtype.Numeric
+		if err := rows.Scan(
+			&o.ID, &o.AccountID, &o.AssetID, &o.Side, &qty, &filled, &price,
+			&o.Status, &o.Version, &o.CreatedAt, &o.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		o.Quantity, err = fromNumeric(qty)
+		if err != nil {
+			return nil, err
+		}
+		o.FilledQuantity, err = fromNumeric(filled)
+		if err != nil {
+			return nil, err
+		}
+		o.Price, err = fromNumericPtr(price)
+		if err != nil {
+			return nil, err
+		}
+		o.Remaining = o.Quantity.Sub(o.FilledQuantity)
+		o.CreatedAt = utc(o.CreatedAt)
+		o.UpdatedAt = utc(o.UpdatedAt)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// MarkWorking moves ACCEPTED to WORKING. Other open statuses are left unchanged.
+func (s *Store) MarkWorking(ctx context.Context, id uuid.UUID) (model.Order, error) {
+	defer s.observe("mark_working", time.Now())
+	qctx, cancel := s.query(ctx)
+	defer cancel()
+	o, err := scanOrder(s.pool.QueryRow(qctx, `
+		UPDATE orders
+		SET status = 'WORKING', version = version + 1, updated_at = now()
+		WHERE id = $1 AND status = 'ACCEPTED'
+		RETURNING `+orderSelect, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.GetOrder(ctx, id)
+	}
+	return o, err
+}

@@ -19,6 +19,7 @@ import (
 	"rwa/internal/apierr"
 	"rwa/internal/execution"
 	"rwa/internal/logx"
+	"rwa/internal/match"
 	"rwa/internal/model"
 	"rwa/internal/obs"
 	"rwa/internal/order"
@@ -29,18 +30,24 @@ import (
 type Server struct {
 	orders *order.Service
 	exec   *execution.Service
+	match  *match.Service
 	log    *slog.Logger
 	token  string
 }
 
-func New(orders *order.Service, exec *execution.Service, log *slog.Logger, internalToken string) http.Handler {
-	s := &Server{orders: orders, exec: exec, log: log, token: internalToken}
+func New(orders *order.Service, exec *execution.Service, matches *match.Service, log *slog.Logger, internalToken string) http.Handler {
+	s := &Server{orders: orders, exec: exec, match: matches, log: log, token: internalToken}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/orders", s.createOrder)
+	mux.HandleFunc("GET /v1/orders", s.listOrders)
 	mux.HandleFunc("GET /v1/orders/{id}", s.getOrder)
 	mux.HandleFunc("POST /v1/orders/{id}/cancel", s.cancelOrder)
+	mux.HandleFunc("GET /v1/assets", s.listAssets)
 	mux.HandleFunc("GET /v1/settlements/{id}", s.getSettlement)
 	mux.HandleFunc("POST /internal/executions", s.internal(s.submitExecution))
+	mux.HandleFunc("POST /internal/matches", s.internal(s.submitMatch))
+	mux.HandleFunc("GET /internal/orders/open", s.internal(s.listOpenOrders))
+	mux.HandleFunc("POST /internal/orders/{id}/working", s.internal(s.markWorking))
 	mux.Handle("GET /metrics", promhttp.Handler())
 	return otelhttp.NewHandler(s.recover(s.observe(mux)), "trade-api",
 		otelhttp.WithFilter(func(r *http.Request) bool {
@@ -83,6 +90,30 @@ func (s *Server) createOrder(w http.ResponseWriter, r *http.Request) {
 		model.Order
 		Replay bool `json:"replay,omitempty"`
 	}{Order: created, Replay: replay})
+}
+
+func (s *Server) listOrders(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	accountID, err := uuid.Parse(raw)
+	if err != nil {
+		writeErr(w, apierr.Invalid("account_id is required"))
+		return
+	}
+	orders, err := s.orders.ListByAccount(r.Context(), accountID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orders": orders})
+}
+
+func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
+	assets, err := s.orders.ListAssets(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"assets": assets})
 }
 
 func (s *Server) getOrder(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +191,71 @@ func (s *Server) submitExecution(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, result)
 }
 
+func (s *Server) submitMatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MatchID     uuid.UUID       `json:"match_id"`
+		AssetID     uuid.UUID       `json:"asset_id"`
+		BuyOrderID  uuid.UUID       `json:"buy_order_id"`
+		SellOrderID uuid.UUID       `json:"sell_order_id"`
+		Quantity    decimal.Decimal `json:"quantity"`
+		Price       decimal.Decimal `json:"price"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := s.match.Submit(r.Context(), match.SubmitRequest{
+		MatchID:     body.MatchID,
+		AssetID:     body.AssetID,
+		BuyOrderID:  body.BuyOrderID,
+		SellOrderID: body.SellOrderID,
+		Quantity:    body.Quantity,
+		Price:       body.Price,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if result.Replay {
+		status = http.StatusOK
+		w.Header().Set("X-Error-Code", apierr.IdempotentReplay)
+	}
+	writeJSON(w, status, result)
+}
+
+func (s *Server) listOpenOrders(w http.ResponseWriter, r *http.Request) {
+	var assetID uuid.UUID
+	if raw := strings.TrimSpace(r.URL.Query().Get("asset_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			writeErr(w, apierr.Invalid("invalid asset_id"))
+			return
+		}
+		assetID = id
+	}
+	orders, err := s.orders.ListOpen(r.Context(), assetID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orders": orders})
+}
+
+func (s *Server) markWorking(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	updated, err := s.orders.MarkWorking(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func (s *Server) internal(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		got, ok := bearer(r.Header.Get("Authorization"))
@@ -197,6 +293,9 @@ func (s *Server) observe(next http.Handler) http.Handler {
 		}
 		if fields.SettlementID != "" {
 			attrs = append(attrs, "settlement_id", fields.SettlementID)
+		}
+		if fields.MatchID != "" {
+			attrs = append(attrs, "match_id", fields.MatchID)
 		}
 		s.log.Log(ctx, slog.LevelInfo, "request", attrs...)
 	})

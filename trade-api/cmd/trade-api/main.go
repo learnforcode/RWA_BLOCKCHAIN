@@ -13,6 +13,7 @@ import (
 	"rwa/internal/config"
 	"rwa/internal/execution"
 	"rwa/internal/httpapi"
+	"rwa/internal/match"
 	"rwa/internal/obs"
 	"rwa/internal/order"
 	"rwa/internal/store"
@@ -59,9 +60,10 @@ func run() error {
 
 	orders := order.New(db)
 	exec := execution.New(db)
+	matches := match.New(db)
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.New(orders, exec, slog.Default(), cfg.InternalToken),
+		Handler:           httpapi.New(orders, exec, matches, slog.Default(), cfg.InternalToken),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

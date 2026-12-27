@@ -18,9 +18,11 @@ import (
 func scanExecution(row pgx.Row) (model.Execution, error) {
 	var e model.Execution
 	var qty, price pgtype.Numeric
+	var matchID, buyOrderID, sellOrderID pgtype.UUID
 	err := row.Scan(
 		&e.ID, &e.OrderID, &e.AssetID, &qty, &price,
 		&e.BuyerAccountID, &e.SellerAccountID, &e.Status,
+		&matchID, &buyOrderID, &sellOrderID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Execution{}, ErrNotFound
@@ -36,12 +38,22 @@ func scanExecution(row pgx.Row) (model.Execution, error) {
 	if err != nil {
 		return model.Execution{}, err
 	}
+	if matchID.Valid {
+		e.MatchID = uuid.UUID(matchID.Bytes)
+	}
+	if buyOrderID.Valid {
+		e.BuyOrderID = uuid.UUID(buyOrderID.Bytes)
+	}
+	if sellOrderID.Valid {
+		e.SellOrderID = uuid.UUID(sellOrderID.Bytes)
+	}
 	return e, nil
 }
 
 const executionSelect = `
 	SELECT id, order_id, asset_id, quantity, price,
-	       buyer_account_id, seller_account_id, status
+	       buyer_account_id, seller_account_id, status,
+	       match_id, buy_order_id, sell_order_id
 	FROM executions`
 
 func (s *Store) GetExecution(ctx context.Context, id uuid.UUID) (model.Execution, error) {
@@ -197,7 +209,7 @@ func (s *Store) ListExecutionsByOrder(ctx context.Context, orderID uuid.UUID) ([
 		       s.id, s.execution_id, s.status, s.signature, s.finalized_slot, s.last_error
 		FROM executions e
 		LEFT JOIN settlement_instructions s ON s.execution_id = e.id
-		WHERE e.order_id = $1
+		WHERE e.order_id = $1 OR e.buy_order_id = $1 OR e.sell_order_id = $1
 		ORDER BY e.created_at, e.id`, orderID)
 	if err != nil {
 		return nil, err

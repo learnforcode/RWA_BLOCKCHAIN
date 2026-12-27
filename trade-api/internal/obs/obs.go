@@ -30,6 +30,11 @@ var (
 		Help: "Executions inserted with a settlement instruction. Replays are not counted.",
 	})
 
+	MatchesAccepted = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "matches_accepted",
+		Help: "Two-sided matches inserted with one settlement instruction. Replays are not counted.",
+	})
+
 	DBTxSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "db_tx_seconds",
 		Help:    "Database transaction latency in seconds.",

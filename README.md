@@ -18,13 +18,16 @@
 | `settlement-worker` | 构建、广播、确认并回写结算状态 | Go | 已有代码 |
 | `chain-indexer` | 把已最终确认的链上事件写入索引 | Go | 已有代码 |
 | `reconciler` | 链上链下对账，冻结有冲突的资产 | Go | 已有代码 |
+| `matching-engine` | 限价订单簿，把双边撮合提交给 `trade-api` | Go | 已有代码 |
+| `web` | 下单、撤单、盘口、订单与结算状态 | TypeScript、React | 已有代码 |
 
-开发顺序：`settle` → `trade-api`（可与 `settle` 并行）→ `signer` → `settlement-worker` → `chain-indexer` → `reconciler`。撮合引擎不在这六个程序里，作为上游进程把成交交给 `trade-api`。
+开发顺序：`settle` → `trade-api`（可与 `settle` 并行）→ `signer` → `settlement-worker` → `chain-indexer` → `reconciler` → `trade-api` 撮合接口 → `matching-engine` → `web`。一笔撮合必须只生成一条结算指令。界面把已成交和已交割分开显示。
 
 设计说明在 `docs/`：
 
 - `docs/产品文档.md`
 - `docs/技术实现文档.md`
+- `docs/撮合与前端规划.md`
 - `docs/programs/` 下各程序的实现约束
 
 ## 环境准备
@@ -75,7 +78,7 @@ export PKG_CONFIG_PATH="$OPENSSL_DIR/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFI
 
 ## 启动 trade-api
 
-在 `trade-api` 目录启动。必填环境变量是 `DATABASE_URL` 和 `INTERNAL_TOKEN`。启动时会执行仓库根目录的 `migrations/`。`POST /internal/executions` 需要请求头 `Authorization: Bearer $INTERNAL_TOKEN`。
+在 `trade-api` 目录启动。必填环境变量是 `DATABASE_URL` 和 `INTERNAL_TOKEN`。启动时会执行仓库根目录的 `migrations/`。`POST /internal/executions`、`POST /internal/matches`、`GET /internal/orders/open` 和 `POST /internal/orders/{id}/working` 需要请求头 `Authorization: Bearer $INTERNAL_TOKEN`。一笔撮合只生成一条结算指令。
 
 ```bash
 cd trade-api
@@ -146,6 +149,39 @@ export SETTLEMENT_PROGRAM_ID=6CSYwzbDszYjLcz71SpWVwnkozcjZfU2WRjKTb4hKcXX
 go run ./cmd/reconciler
 ```
 
+## 启动 matching-engine
+
+在 `matching-engine` 目录启动。必填环境变量是 `TRADE_API_URL` 和 `INTERNAL_TOKEN`。进程不连接数据库，也不访问 Solana。启动时用 `GET /internal/orders/open` 恢复订单簿，恢复完成前 `/ready` 返回未就绪。盘口和最近成交走 `GET /market/assets/{asset_id}/book` 与 `/trades`，响应不含账户编号。本地撮合在 `trade-api` 接受 `POST /internal/matches` 之前不会记为成交。
+
+```bash
+cd matching-engine
+export TRADE_API_URL=http://127.0.0.1:8080
+export INTERNAL_TOKEN=dev-token
+go run ./cmd/matching-engine
+```
+
+单元测试不依赖 `trade-api` 和校验器：
+
+```bash
+cd matching-engine
+go test ./...
+```
+
+## 启动 web
+
+先启动 `trade-api` 和 `matching-engine`。开发服务器把 `/v1` 代理到 `127.0.0.1:8080`，把 `/market` 代理到 `127.0.0.1:8084`。浏览器用已配置的业务 `account_id` 登录，不保存内部令牌，也不签署交割交易。已成交和已交割分开显示；结算状态不是 `FINALIZED` 时显示交割处理中。
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+```bash
+cd web
+npm test
+```
+
 单元测试不依赖校验器。存储测试在设置了 `DATABASE_URL` 时才会跑：
 
 ```bash
@@ -213,13 +249,16 @@ Each fill maps to one settlement instruction. The on-chain program `settle` crea
 | `settlement-worker` | Build, broadcast, confirm, and write back settlement status | Go | Implemented |
 | `chain-indexer` | Index settlement events from finalized slots | Go | Implemented |
 | `reconciler` | Compare on-chain and off-chain state, and freeze assets that conflict | Go | Implemented |
+| `matching-engine` | Keep the limit order book and submit two-sided matches to `trade-api` | Go | Implemented |
+| `web` | Place and cancel orders, show the book, and show order and settlement status | TypeScript, React | Implemented |
 
-Build order: `settle` → `trade-api` (can proceed in parallel with `settle`) → `signer` → `settlement-worker` → `chain-indexer` → `reconciler`. The matching engine is not one of these six programs. It is an upstream process that submits fills to `trade-api`.
+Build order: `settle` → `trade-api` (can proceed in parallel with `settle`) → `signer` → `settlement-worker` → `chain-indexer` → `reconciler` → matching API on `trade-api` → `matching-engine` → `web`. One match must create only one settlement instruction. The UI shows a fill and a completed settlement as separate states.
 
 Design notes live under `docs/`:
 
 - `docs/产品文档.md`
 - `docs/技术实现文档.md`
+- `docs/撮合与前端规划.md`
 - Per-program constraints in `docs/programs/`
 
 ## Setup
@@ -270,7 +309,7 @@ Put the two `export` lines in your shell profile. Without them, the build fails 
 
 ## Run trade-api
 
-Start it from the `trade-api` directory. `DATABASE_URL` and `INTERNAL_TOKEN` are required. Startup applies the SQL files in the repository `migrations/` directory. `POST /internal/executions` requires the header `Authorization: Bearer $INTERNAL_TOKEN`.
+Start it from the `trade-api` directory. `DATABASE_URL` and `INTERNAL_TOKEN` are required. Startup applies the SQL files in the repository `migrations/` directory. `POST /internal/executions`, `POST /internal/matches`, `GET /internal/orders/open`, and `POST /internal/orders/{id}/working` require the header `Authorization: Bearer $INTERNAL_TOKEN`. One match creates only one settlement instruction.
 
 ```bash
 cd trade-api
@@ -339,6 +378,39 @@ export INTERNAL_TOKEN=dev-token
 export SOLANA_RPC_URLS=http://127.0.0.1:8899,http://127.0.0.1:8899
 export SETTLEMENT_PROGRAM_ID=6CSYwzbDszYjLcz71SpWVwnkozcjZfU2WRjKTb4hKcXX
 go run ./cmd/reconciler
+```
+
+## Run matching-engine
+
+Start it from the `matching-engine` directory. `TRADE_API_URL` and `INTERNAL_TOKEN` are required. The process does not connect to the database or Solana. On startup it rebuilds the books from `GET /internal/orders/open`, and `/ready` stays unready until that finishes. The book and recent trades are `GET /market/assets/{asset_id}/book` and `/trades`. Those responses omit account ids. A local match is not treated as a fill until `trade-api` accepts `POST /internal/matches`.
+
+```bash
+cd matching-engine
+export TRADE_API_URL=http://127.0.0.1:8080
+export INTERNAL_TOKEN=dev-token
+go run ./cmd/matching-engine
+```
+
+Unit tests do not need `trade-api` or a validator:
+
+```bash
+cd matching-engine
+go test ./...
+```
+
+## Run web
+
+Start `trade-api` and `matching-engine` first. The dev server proxies `/v1` to `127.0.0.1:8080` and `/market` to `127.0.0.1:8084`. The browser signs in with a configured business `account_id`. It does not store the internal token or sign settlement transactions. A fill and a completed settlement are shown as separate states. Until settlement is `FINALIZED`, the screen shows settlement in progress.
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+```bash
+cd web
+npm test
 ```
 
 Unit tests do not need a validator. Store tests run only when `DATABASE_URL` is set:

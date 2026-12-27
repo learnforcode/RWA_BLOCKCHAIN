@@ -66,6 +66,48 @@ type Execution struct {
 	BuyerAccountID  uuid.UUID
 	SellerAccountID uuid.UUID
 	Status          string
+	MatchID         uuid.UUID
+	BuyOrderID      uuid.UUID
+	SellOrderID     uuid.UUID
+}
+
+// Match is a persisted two-sided fill keyed by match_id.
+type Match struct {
+	MatchID         uuid.UUID
+	ExecutionID     uuid.UUID
+	AssetID         uuid.UUID
+	BuyOrderID      uuid.UUID
+	SellOrderID     uuid.UUID
+	Quantity        decimal.Decimal
+	Price           decimal.Decimal
+	BuyerAccountID  uuid.UUID
+	SellerAccountID uuid.UUID
+	Status          string
+}
+
+// MatchResult is the response of a successful or replayed match.
+type MatchResult struct {
+	MatchID      uuid.UUID `json:"match_id"`
+	ExecutionID  uuid.UUID `json:"execution_id"`
+	SettlementID uuid.UUID `json:"settlement_id"`
+	Status       string    `json:"status"`
+	Replay       bool      `json:"replay,omitempty"`
+}
+
+// OpenOrder is an order the matching engine may still rest or fill.
+type OpenOrder struct {
+	ID             uuid.UUID       `json:"id"`
+	AccountID      uuid.UUID       `json:"account_id"`
+	AssetID        uuid.UUID       `json:"asset_id"`
+	Side           string          `json:"side"`
+	Quantity       decimal.Decimal `json:"quantity"`
+	FilledQuantity decimal.Decimal `json:"filled_quantity"`
+	Remaining      decimal.Decimal `json:"remaining"`
+	Price          decimal.Decimal `json:"price"`
+	Status         string          `json:"status"`
+	Version        int64           `json:"version"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
 // Settlement is the client view of a settlement instruction.
@@ -81,11 +123,12 @@ type Settlement struct {
 
 // Asset is a configured mint.
 type Asset struct {
-	ID           uuid.UUID
-	Mint         string
-	Decimals     int
-	TokenProgram string
-	Tradable     bool
+	ID           uuid.UUID `json:"id"`
+	Mint         string    `json:"mint"`
+	Name         string    `json:"name"`
+	Decimals     int       `json:"decimals"`
+	TokenProgram string    `json:"token_program"`
+	Tradable     bool      `json:"tradable"`
 }
 
 // AssetAccount is the token account bound to a business account and asset.

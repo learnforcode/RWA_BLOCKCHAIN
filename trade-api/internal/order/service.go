@@ -159,6 +159,43 @@ func (s *Service) Cancel(ctx context.Context, id uuid.UUID) (model.Order, error)
 	return model.Order{}, apierr.Conflict(apierr.VersionConflict, "order version changed")
 }
 
+// ListByAccount returns orders for one business account, newest first.
+func (s *Service) ListByAccount(ctx context.Context, accountID uuid.UUID) ([]model.Order, error) {
+	if accountID == uuid.Nil {
+		return nil, apierr.Invalid("account_id is required")
+	}
+	return s.store.ListOrdersByAccount(ctx, accountID)
+}
+
+// ListOpen returns orders that can still rest or fill.
+func (s *Service) ListOpen(ctx context.Context, assetID uuid.UUID) ([]model.OpenOrder, error) {
+	return s.store.ListOpenOrders(ctx, assetID)
+}
+
+// ListAssets returns tradable assets for the public catalog.
+func (s *Service) ListAssets(ctx context.Context) ([]model.Asset, error) {
+	return s.store.ListTradableAssets(ctx)
+}
+
+// MarkWorking records that matching-engine has accepted the order onto the book.
+func (s *Service) MarkWorking(ctx context.Context, id uuid.UUID) (model.Order, error) {
+	logx.Set(ctx, func(f *logx.Fields) { f.OrderID = id.String() })
+	updated, err := s.store.MarkWorking(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return model.Order{}, apierr.NotFound(apierr.OrderNotFound, "order not found")
+	}
+	if err != nil {
+		return model.Order{}, err
+	}
+	logx.Set(ctx, func(f *logx.Fields) { f.ClientOrderID = updated.ClientOrderID })
+	switch updated.Status {
+	case model.OrderWorking, model.OrderPartiallyFilled, model.OrderAccepted:
+		return updated, nil
+	default:
+		return model.Order{}, apierr.Conflict(apierr.OrderNotOpen, "order is not open")
+	}
+}
+
 func validateCreate(req CreateRequest) error {
 	if strings.TrimSpace(req.ClientOrderID) == "" || len(req.ClientOrderID) > 128 || hasControl(req.ClientOrderID) {
 		return apierr.Invalid("client_order_id is required and must be at most 128 characters")

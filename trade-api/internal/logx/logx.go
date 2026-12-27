@@ -10,6 +10,7 @@ type Fields struct {
 	ExecutionID   string
 	ClientOrderID string
 	SettlementID  string
+	MatchID       string
 }
 
 // With attaches a mutable field bag to ctx. Call it once at the start of a request.
